@@ -45,6 +45,8 @@
     .cat-btn{border:1px solid var(--border);background:#fff;border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;font-family:inherit;color:var(--text)}
     .cat-btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
     .meal-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .match-line{font-size:12px;color:var(--accent);margin-top:6px}
+    .miss-line{font-size:12px;color:var(--muted);margin-top:3px}
   </style>
 </head>
 <body>
@@ -104,7 +106,17 @@
     </div>
 
     <div class="card">
-      <h2>4. База рецептов (<span id="recipeCount">0</span>)</h2>
+      <h2>4. Что есть дома?</h2>
+      <div style="margin-top:10px">
+        <label>Введите продукты через запятую (совпадение — минимум 70% списка)</label>
+        <input id="availableProducts" placeholder="например: кукуруза, творог, яйца, сыр" />
+      </div>
+      <div class="actions"><button type="button" class="btn btn-primary" onclick="suggestRecipes()">Подобрать рецепты</button></div>
+      <div id="suggestedRecipes" style="margin-top:14px"><div class="empty">Введите продукты и нажмите «Подобрать рецепты».</div></div>
+    </div>
+
+    <div class="card">
+      <h2>5. База рецептов (<span id="recipeCount">0</span>)</h2>
       <div class="cat-filter" id="catFilter">
         <button class="cat-btn active" data-cat="all">Все</button>
         <button class="cat-btn" data-cat="breakfast">Завтрак</button>
@@ -419,6 +431,143 @@ b272|Желе из колы зеро|dessert|110|26|0|0|190|1|1|1|Ингреди
     function allRecipes(){ return [...BUILTIN_RECIPES, ...userRecipes]; }
     function estimateWorkoutBurn(weight, workoutsPerWeek){ const perWorkout = Math.round(weight * 7); return Math.round((perWorkout * workoutsPerWeek) / 7); }
 
+    // ===== поиск по продуктам =====
+    function normText(s){
+      return (s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\w\sа-я]/g, ' ').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    const SUFFIXES = ['иями','ями','ами','ией','иях','ях','ах','ов','ев','ий','ый','ая','ое','ые','ие','ую','юю','ого','его','ому','ему','ыми','ими','ой','ей','ом','ем','ам','ям','у','ю','а','я','ы','и','е','о','ь','й'];
+    function stemWord(w){
+      w = w.trim();
+      if (w.length <= 3) return w;
+      for (const suf of SUFFIXES){
+        if (w.length - suf.length >= 3 && w.endsWith(suf)){
+          return w.slice(0, -suf.length);
+        }
+      }
+      return w;
+    }
+    function getVariants(stem){
+      const v = new Set([stem]);
+      if (stem.length >= 3){
+        const last = stem[stem.length - 1];
+        const map = {'г':'ж','ж':'г','к':'ч','ч':'к','х':'ш','ш':'х','ц':'ч','д':'ж','т':'ч','з':'ж','с':'ш'};
+        if (map[last]) v.add(stem.slice(0, -1) + map[last]);
+      }
+      if (stem.startsWith('яйц') || stem.startsWith('яиц')){
+        ['яйц','яиц','яйч','яич'].forEach(x => v.add(x));
+      }
+      if (stem.startsWith('куриц') || stem.startsWith('курин')){
+        ['куриц','курин','курич'].forEach(x => v.add(x));
+      }
+      if (stem.startsWith('творог') || stem.startsWith('творож')){
+        v.add('твор');
+      }
+      if (stem.startsWith('молок') || stem.startsWith('молоч')){
+        v.add('мол');
+      }
+      if (stem.startsWith('мук') || stem.startsWith('муч')){
+        ['мук','муч'].forEach(x => v.add(x));
+      }
+      return [...v];
+    }
+    function prepareRecipeWords(r){
+      const text = normText(r.name + ' ' + r.text);
+      const words = text.split(' ').filter(w => w.length >= 2);
+      const stems = words.map(w => stemWord(w));
+      return { words, stems, norm: text };
+    }
+    function wordMatchesTokenVariants(word, variants){
+      for (const v of variants){
+        if (v.length >= 3){
+          if (word.startsWith(v)) return true;
+          if (v.length >= 4 && word.includes(v)) return true;
+        } else if (v.length === 2){
+          if (word === v) return true;
+        }
+      }
+      return false;
+    }
+    function itemMatchesRecipe(phrase, recipePrep){
+      const pNorm = normText(phrase);
+      if (!pNorm) return false;
+      if (recipePrep.norm.includes(pNorm)) return true;
+      const pWords = pNorm.split(' ').filter(w => w.length >= 2);
+      if (!pWords.length) return false;
+      for (const pw of pWords){
+        const st = stemWord(pw);
+        const vars = getVariants(st);
+        let found = false;
+        for (let i = 0; i < recipePrep.words.length; i++){
+          const rw = recipePrep.words[i];
+          const rs = recipePrep.stems[i];
+          if (wordMatchesTokenVariants(rw, vars) || wordMatchesTokenVariants(rs, vars)){
+            found = true; break;
+          }
+        }
+        if (!found) return false;
+      }
+      return true;
+    }
+    function suggestRecipes(){
+      const input = document.getElementById('availableProducts');
+      const box = document.getElementById('suggestedRecipes');
+      if (!input || !box) return;
+      const raw = input.value.trim();
+      if (!raw){
+        box.innerHTML = '<div class="empty">Введите продукты через запятую.</div>';
+        return;
+      }
+      const tokens = raw.split(',').map(s => s.trim()).filter(Boolean);
+      if (!tokens.length){
+        box.innerHTML = '<div class="empty">Введите продукты через запятую.</div>';
+        return;
+      }
+      const all = allRecipes();
+      const prepped = all.map(r => ({ recipe: r, prep: prepareRecipeWords(r) }));
+      const results = [];
+      prepped.forEach(({recipe, prep}) => {
+        let matchedCount = 0;
+        const matched = [];
+        const missing = [];
+        tokens.forEach(tok => {
+          if (itemMatchesRecipe(tok, prep)) { matchedCount++; matched.push(tok); }
+          else missing.push(tok);
+        });
+        // 70%: matchedCount / total >= 0.7  <=> matchedCount * 10 >= total * 7
+        if (matchedCount * 10 >= tokens.length * 7){
+          results.push({ recipe, matched, missing, matchedCount, ratio: matchedCount / tokens.length });
+        }
+      });
+      results.sort((a,b) => b.matchedCount - a.matchedCount || a.recipe.name.localeCompare(b.recipe.name));
+
+      if (!results.length){
+        box.innerHTML = '<div class="empty">Нет рецептов, где совпадает минимум 70% введённых продуктов. Попробуйте сократить список или убрать лишние продукты.</div>';
+        return;
+      }
+
+      box.innerHTML = results.slice(0, 50).map(({recipe: r, matched, missing, matchedCount, ratio}, idx) => {
+        const pct = Math.round(ratio * 100);
+        return `
+          <div class="recipe-item">
+            <h4>${r.name}</h4>
+            <p>${r.kcal} ккал · Б ${r.p} · Ж ${r.f} · У ${r.c}</p>
+            <div>
+              <span class="tag">${mealLabel(r.meal)}</span>
+              <span class="tag">${r.time} мин</span>
+            </div>
+            <div class="match-line">Совпало ${matchedCount} из ${tokens.length} (${pct}%): ${matched.join(', ')}</div>
+            ${missing.length ? `<div class="miss-line">Не найдено: ${missing.join(', ')}</div>` : ''}
+            <div class="actions" style="margin-top:8px">
+              <button type="button" class="btn btn-secondary" onclick="toggleDetails('sug-${idx}-${r.id}')">Открыть</button>
+            </div>
+            <div class="recipe-details hidden" id="sug-${idx}-${r.id}">
+              <p>${r.text}</p>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
     function calculateNorm(){
       const sex = document.getElementById('sex').value;
       const age = num('age', 30), height = num('height', 168), weight = num('weight', 65), goal = num('goal', 0), activity = num('activity', 1.375), workouts = num('workouts', 0), trackerKcal = num('trackerKcal', 0);
@@ -666,6 +815,13 @@ b272|Желе из колы зеро|dessert|110|26|0|0|190|1|1|1|Ингреди
           currentCategory = target.dataset.cat;
           filterBox.querySelectorAll('.cat-btn').forEach(b => b.classList.toggle('active', b === target));
           renderRecipes();
+        });
+      }
+
+      const avail = document.getElementById('availableProducts');
+      if (avail){
+        avail.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') suggestRecipes();
         });
       }
     });
